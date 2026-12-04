@@ -151,6 +151,17 @@ if not st.session_state.authenticated:
                 else:
                     st.error("❌ Invalid username or password.")
 
+            # Demo credentials
+            st.markdown(
+                '<div style="margin-top:1rem;padding:.9rem 1.1rem;background:rgba(255,79,31,.08);'
+                'border:1px dashed rgba(255,79,31,.45);border-radius:12px;color:#c8c8dc;font-size:.9rem">'
+                '<div style="font-weight:700;color:#ff4f1f;margin-bottom:.45rem">🔑 Demo credentials</div>'
+                '<div>Username: <code>admin</code> &nbsp;·&nbsp; Password: <code>spendwise123</code></div>'
+                '<div style="margin-top:.25rem">Username: <code>spendwise</code> &nbsp;·&nbsp; Password: <code>finance@2026</code></div>'
+                '</div>',
+                unsafe_allow_html=True,
+            )
+
             # Forgot password link
             st.markdown(
                 '<div style="text-align:right;margin-top:.4rem">'
