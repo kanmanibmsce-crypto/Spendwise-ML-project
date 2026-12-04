@@ -36,6 +36,10 @@ def _load_users():
     CREDS_FILE.write_text(json.dumps(defaults, indent=2))
     return defaults
 
+# Demo accounts shown on the login page — their credentials must stay fixed.
+DEMO_ACCOUNTS = {"admin", "spendwise"}
+DEMO_LOCK_MSG = "🔒 This is a shared demo account — its credentials can't be changed."
+
 def _save_users(users: dict):
     CREDS_FILE.write_text(json.dumps(users, indent=2))
 
@@ -251,6 +255,8 @@ if not st.session_state.authenticated:
                     st.error("Please enter your username.")
                 elif fp_user not in USERS:
                     st.error(f"No account found for **{fp_user}**.")
+                elif fp_user in DEMO_ACCOUNTS:
+                    st.error(DEMO_LOCK_MSG)
                 elif len(fp_new) < 6:
                     st.error("Password must be at least 6 characters.")
                 elif fp_new != fp_conf:
@@ -1864,6 +1870,8 @@ elif page == "Profile":
             new_u = new_username.strip()
             if not new_u:
                 st.error("Username cannot be empty.")
+            elif new_u != current_user and current_user in DEMO_ACCOUNTS:
+                st.error(DEMO_LOCK_MSG)
             elif new_u != current_user and new_u in USERS:
                 st.error(f"Username **{new_u}** is already taken.")
             else:
@@ -1898,7 +1906,9 @@ elif page == "Profile":
 
         st.markdown("<br>", unsafe_allow_html=True)
         if st.button("🔑  Update Password", type="primary", key="ps_pw_save"):
-            if not cur_pass:
+            if current_user in DEMO_ACCOUNTS:
+                st.error(DEMO_LOCK_MSG)
+            elif not cur_pass:
                 st.error("Please enter your current password.")
             elif USERS.get(current_user) != _hash(cur_pass):
                 st.error("❌ Current password is incorrect.")
