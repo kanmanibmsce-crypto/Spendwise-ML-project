@@ -950,6 +950,9 @@ def upload_and_process(uploaded_file, replace=False, pdf_password=None):
     finally:
         os.unlink(tmp_path)
 
+    if new_df.empty:
+        raise ValueError("No transactions with a valid date and amount were found in this file.")
+
     if not MODEL_PATH.exists():
         training_path = Path(__file__).parent / "data" / "training_labeled.csv"
         if not training_path.exists():
@@ -1087,7 +1090,9 @@ with st.sidebar:
                     )
                     st.session_state.pdf_needs_password = False
                     deb = new_df[new_df["direction"] == "debit"]
-                    st.success(f"✓ {len(new_df)} rows imported ({len(deb)} expenses). Total: {len(all_df)}")
+                    st.session_state.import_msg = (
+                        f"✓ {len(new_df)} rows imported ({len(deb)} expenses). Total: {len(all_df)}"
+                    )
                     st.cache_data.clear()
                     st.rerun()
                 except PDFPasswordRequired:
@@ -1095,6 +1100,9 @@ with st.sidebar:
                     st.error("PDF is password-protected — enter password above.")
                 except Exception as exc:
                     st.error(f"Import failed: {exc}")
+
+    if "import_msg" in st.session_state:
+        st.success(st.session_state.pop("import_msg"))
 
     # ── Profile card at bottom of sidebar ─────────────────────────
     st.markdown("<div style='flex:1'></div>", unsafe_allow_html=True)

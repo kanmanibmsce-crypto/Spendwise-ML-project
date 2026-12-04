@@ -13,6 +13,7 @@ Supported formats:
 """
 import hashlib
 import re
+import warnings
 from pathlib import Path
 
 import pandas as pd
@@ -53,11 +54,48 @@ ALIASES = {
 }
 
 
+# Looser keyword match used when no exact alias hits — PDF headers often come
+# through as "Withdrawal\nAmt.", "Withdrawal Amount (INR )", "Transaction Remarks".
+KEYWORDS = {
+    "date":        ["date", "dt"],
+    "description": ["narration", "description", "particulars", "remarks", "details", "memo"],
+    "debit":       ["withdrawal", "debit", "paid out"],
+    "credit":      ["deposit", "credit", "paid in"],
+    "amount":      ["amount", "amt"],
+}
+DRCR_ALIASES = {"dr/cr", "cr/dr", "dr / cr", "cr / dr", "drcr", "type", "txn type", "debit/credit"}
+
+
+def _norm_header(c) -> str:
+    """'Withdrawal\\nAmt. (INR )' -> 'withdrawal amt.'"""
+    s = re.sub(r"\s+", " ", str(c)).strip().lower()
+    s = re.sub(r"\((inr|rs\.?|₹)\s*\)", "", s).strip()
+    return s
+
+
 def _find(cols: list[str], key: str) -> str | None:
     for c in cols:
-        if c.strip().lower() in ALIASES[key]:
+        if _norm_header(c) in ALIASES[key]:
+            return c
+    for c in cols:
+        h = _norm_header(c)
+        if "balance" in h:
+            continue
+        if key == "amount" and any(k in h for k in ("withdrawal", "deposit", "debit", "credit")):
+            continue
+        if key == "date" and not re.search(r"\b(date|dt)\b", h):
+            continue
+        if any(k in h for k in KEYWORDS[key]):
             return c
     return None
+
+
+def _to_number(series: pd.Series) -> pd.Series:
+    """'₹ 1,23,456.00 Dr' -> -123456.0 ; '(500)' -> -500 ; '' -> NaN"""
+    s = series.astype(str).str.replace(r"\s+", "", regex=True)
+    neg = s.str.contains(r"^\(.*\)$|^-|dr\.?$", case=False, regex=True)
+    num = pd.to_numeric(s.str.replace(r"[^0-9.]", "", regex=True), errors="coerce")
+    return num.where(~neg, -num)
 
 
 # ── shared normalisation ───────────────────────────────────────────────────────
@@ -78,19 +116,26 @@ def _normalise(raw: pd.DataFrame) -> pd.DataFrame:
         )
 
     df = pd.DataFrame()
-    df["date"]        = pd.to_datetime(raw[dcol], dayfirst=True, errors="coerce")
-    df["description"] = raw[desc].astype(str).str.strip()
+    dates = raw[dcol].astype(str).str.replace(r"\s+", " ", regex=True).str.strip()
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", UserWarning)
+        df["date"] = pd.to_datetime(dates, dayfirst=True, errors="coerce", format="mixed")
+    df["description"] = raw[desc].astype(str).str.replace(r"\s+", " ", regex=True).str.strip()
 
     deb  = _find(cols, "debit")
     cred = _find(cols, "credit")
     amt  = _find(cols, "amount")
+    drcr = next((c for c in cols if _norm_header(c) in DRCR_ALIASES), None)
 
     if deb or cred:
-        d      = pd.to_numeric(raw[deb].astype(str).str.replace(",", ""), errors="coerce").fillna(0) if deb else 0
-        c      = pd.to_numeric(raw[cred].astype(str).str.replace(",", ""), errors="coerce").fillna(0) if cred else 0
+        d      = _to_number(raw[deb]).abs().fillna(0) if deb else 0
+        c      = _to_number(raw[cred]).abs().fillna(0) if cred else 0
         signed = c - d
     elif amt:
-        signed = pd.to_numeric(raw[amt].astype(str).str.replace(",", ""), errors="coerce")
+        signed = _to_number(raw[amt])
+        if drcr:
+            is_dr  = raw[drcr].astype(str).str.strip().str.lower().str.startswith(("dr", "d", "debit"))
+            signed = signed.abs().where(~is_dr, -signed.abs())
     else:
         raise ValueError(
             "Need Debit/Credit columns or a signed Amount column.\n"
@@ -100,7 +145,7 @@ def _normalise(raw: pd.DataFrame) -> pd.DataFrame:
     df["amount"]    = pd.Series(signed).abs().values
     df["direction"] = ["credit" if s > 0 else "debit" for s in pd.Series(signed).values]
 
-    bad = df["date"].isna() | (df["amount"] == 0)
+    bad = df["date"].isna() | df["amount"].isna() | (df["amount"] == 0)
     df  = df[~bad].copy()
 
     df["txn_id"] = [
@@ -121,7 +166,7 @@ def _find_header_row(df: pd.DataFrame) -> pd.DataFrame:
     desc_kws  = set(ALIASES["description"])
 
     for i, row in df.iterrows():
-        cells = [str(v).strip().lower() for v in row.values]
+        cells = [_norm_header(v) for v in row.values]
         if any(c in date_kws for c in cells) and any(c in desc_kws for c in cells):
             new_df = df.iloc[int(i) + 1:].copy()
             new_df.columns = [str(v).strip() for v in df.iloc[int(i)].values]
@@ -201,36 +246,42 @@ def _load_pdf(path, password: str | None = None) -> pd.DataFrame:
             )
         raise
 
-    all_rows: list[list] = []
-    header:   list | None = None
+    def _is_header(cells: list[str]) -> bool:
+        return bool(_find(cells, "date") and _find(cells, "description"))
+
+    def _collect(table_settings: dict | None) -> tuple[list | None, list[list]]:
+        header: list | None = None
+        rows:   list[list] = []
+        for page in pdf_obj.pages:
+            tables = page.extract_tables(table_settings) if table_settings else page.extract_tables()
+            for table in tables or []:
+                for row in table or []:
+                    clean = [re.sub(r"\s+", " ", str(c)).strip() if c else "" for c in row]
+                    if not any(clean):
+                        continue
+                    if _is_header(clean):
+                        if header is None:
+                            header = clean
+                        continue          # header repeated on later pages
+                    if header is None:
+                        continue          # account details above the table
+                    clean = (clean + [""] * len(header))[:len(header)]
+                    # Narration wrapped onto its own row: no date, no amounts
+                    di = header.index(_find(header, "description"))
+                    dt = header.index(_find(header, "date"))
+                    others = [v for j, v in enumerate(clean) if j not in (di, dt)]
+                    if rows and not clean[dt] and clean[di] and not any(others):
+                        rows[-1][di] = f"{rows[-1][di]} {clean[di]}".strip()
+                        continue
+                    rows.append(clean)
+        return header, rows
 
     try:
         with pdf_obj:
-            for page in pdf_obj.pages:
-                # Attempt table extraction first
-                tables = page.extract_tables()
-
-                # If no tables found on this page, try line-based text as fallback
-                if not tables:
-                    continue
-
-                for table in tables:
-                    if not table:
-                        continue
-                    for row in table:
-                        clean = [str(c).strip() if c else "" for c in row]
-                        if not any(clean):
-                            continue
-                        if header is None:
-                            lower = [v.lower() for v in clean]
-                            date_hit = any(k in lower for k in ALIASES["date"])
-                            desc_hit = any(k in lower for k in ALIASES["description"])
-                            if date_hit and desc_hit:
-                                header = clean
-                            else:
-                                all_rows.append(clean)
-                        else:
-                            all_rows.append(clean)
+            header, all_rows = _collect(None)       # ruled tables
+            if not all_rows:                        # tables drawn without lines
+                header, all_rows = _collect({"vertical_strategy": "text",
+                                             "horizontal_strategy": "text"})
 
     except (PDFPasswordIncorrect, PDFEncryptionError):
         raise PDFPasswordRequired(
@@ -252,12 +303,12 @@ def _load_pdf(path, password: str | None = None) -> pd.DataFrame:
             "• If the PDF is image-based, convert it to a searchable PDF first."
         )
 
-    if header:
-        df = pd.DataFrame(all_rows, columns=header)
-    else:
-        df = pd.DataFrame(all_rows[1:], columns=all_rows[0])
-
-    return _normalise(df)
+    df = _normalise(pd.DataFrame(all_rows, columns=header))
+    if df.empty:
+        raise ValueError(
+            f"Found a table with columns {header} but no rows had a readable date and amount."
+        )
+    return df
 
 
 # ── public entry points ────────────────────────────────────────────────────────
