@@ -1630,6 +1630,9 @@ elif page == "Review":
     unc = all_df[all_df["category"] == "Uncategorized"].copy()
     total_unc = len(unc)
 
+    if "review_msg" in st.session_state:
+        st.success(st.session_state.pop("review_msg"))
+
     if total_unc == 0:
         st.markdown('<div class="good-card"><strong>✓ All transactions categorized</strong><br><em>Nothing to review right now.</em></div>', unsafe_allow_html=True)
         st.stop()
@@ -1653,7 +1656,8 @@ elif page == "Review":
 
     col_prev, col_info, col_next = st.columns([1, 2, 1])
     with col_prev:
-        if st.button("← Prev", disabled=st.session_state.review_page == 0, use_container_width=True):
+        if st.button("← Prev", disabled=st.session_state.review_page == 0, use_container_width=True,
+                     key="rev_prev_top"):
             st.session_state.review_page -= 1
             st.rerun()
     with col_info:
@@ -1664,7 +1668,8 @@ elif page == "Review":
             unsafe_allow_html=True,
         )
     with col_next:
-        if st.button("Next →", disabled=st.session_state.review_page >= total_pages - 1, use_container_width=True):
+        if st.button("Next →", disabled=st.session_state.review_page >= total_pages - 1, use_container_width=True,
+                     key="rev_next_top"):
             st.session_state.review_page += 1
             st.rerun()
 
@@ -1690,9 +1695,11 @@ elif page == "Review":
 
     col_save, col_skip = st.columns([3, 1])
     with col_save:
-        save_clicked = st.button("💾  Save corrections", type="primary", use_container_width=True)
+        save_clicked = st.button("💾  Save corrections", type="primary", use_container_width=True,
+                                 key="rev_save")
     with col_skip:
-        if st.button("Next →", use_container_width=True, disabled=st.session_state.review_page >= total_pages - 1):
+        if st.button("Next →", use_container_width=True, disabled=st.session_state.review_page >= total_pages - 1,
+                     key="rev_next_bottom"):
             st.session_state.review_page += 1
             st.rerun()
 
@@ -1724,7 +1731,7 @@ elif page == "Review":
 
             remaining = total_unc - len(corrections)
             st.cache_data.clear()
-            st.success(
+            st.session_state.review_msg = (
                 f"✓ Saved {len(corrections)} correction(s). "
                 + (f"{remaining} remaining." if remaining > 0 else "All transactions categorized!")
             )
