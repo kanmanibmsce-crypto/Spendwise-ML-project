@@ -43,8 +43,15 @@ def _predict(model: str, hist: np.ndarray) -> float:
 MODELS = ["naive", "moving_avg_3", "linear_trend"]
 
 
-def backtest(series: pd.Series, min_train=6) -> dict:
+def backtest(series: pd.Series, min_train=None) -> dict:
+    """MAE per model over a rolling-origin backtest.
+
+    Up to 6 training months; with shorter histories it trains on half the
+    months so there is still something to score (2+ months needed).
+    """
     vals = _cap(series).values.astype(float)
+    if min_train is None:
+        min_train = max(1, min(6, len(vals) // 2))
     errs = {m: [] for m in MODELS}
     for cut in range(min_train, len(vals)):
         for m in MODELS:
@@ -60,7 +67,8 @@ def forecast_next_month(df: pd.DataFrame) -> dict:
     mbc = monthly_by_category(df)
     total = mbc.sum(axis=1)
     scores = backtest(total)
-    best = min(scores, key=scores.get)
+    valid = {m: s for m, s in scores.items() if not np.isnan(s)}
+    best = min(valid, key=valid.get) if valid else "naive"
     next_total = _predict(best, _cap(total).values.astype(float))
     per_cat = {}
     for c in mbc.columns:

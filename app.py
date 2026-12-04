@@ -1504,16 +1504,30 @@ elif page == "Forecast":
                  f"vs {fmt_inr(last_total)} last month", "🔮", delta_d)
     with c2:
         kpi_card("Best model", fc["model"].replace("_", " "), "", "🧠")
+    has_backtest = pd.notna(fc["mae"])
     with c3:
-        kpi_card("Backtest MAE", fmt_inr(fc["mae"]), f"{fc['mape_pct']:.1f}% error", "📉")
+        if has_backtest:
+            kpi_card("Backtest MAE", fmt_inr(fc["mae"]), f"{fc['mape_pct']:.1f}% error", "📉")
+        else:
+            kpi_card("Backtest MAE", "n/a", "needs 2+ months of data", "📉")
 
     st.divider()
 
     sec_header("Model comparison (backtest MAE)")
-    mae_df = pd.DataFrame(list(fc["backtest_mae"].items()), columns=["Model", "MAE (₹)"])
-    mae_df["Model"] = mae_df["Model"].str.replace("_", " ")
-    mae_df = mae_df.sort_values("MAE (₹)")
-    st.bar_chart(mae_df.set_index("Model"), use_container_width=True, height=220)
+    mae_df = pd.DataFrame(list(fc["backtest_mae"].items()), columns=["Model", "MAE (₹)"]).dropna()
+    if mae_df.empty:
+        st.markdown(
+            '<div class="info-banner">Not enough history to compare models yet — '
+            'upload at least 2 months of transactions.</div>',
+            unsafe_allow_html=True,
+        )
+    else:
+        mae_df["Model"] = mae_df["Model"].str.replace("_", " ")
+        mae_df = mae_df.sort_values("MAE (₹)")
+        st.bar_chart(mae_df.set_index("Model"), use_container_width=True, height=220)
+        n_months = len(fc["history"])
+        if n_months < 12:
+            st.caption(f"Based on {n_months} months of history — scores get more reliable with more months.")
 
     st.divider()
 
